@@ -1,7 +1,7 @@
 ; ========================================================================================
 ;  ASCII text editor for the C64
 ;  Copyright (c) 2026 supertoq
-;  Version 2 (2.9)
+;  Version 2.1_d
 ;  https://github.com/supertoq/Texteditor64
 ;
 ;  A text editor that can load, edit and save ASCII code.
@@ -12,27 +12,30 @@
 ;  - Files are saved as C64 SEQ files containing plain ASCII
 ;    (on Windows the file extension .seq has to be renamed to .txt)
 ;  - Line ending LF or CRLF selectable in the source code
-;  - Text memory $3FB7-$CEFF (36,681 bytes), BASIC ROM is switched off
-;  - Program memory usage 15.0 KByte
+;  - Text memory $33A7-$CEFF (39,769 bytes, with UCI 36,953), BASIC ROM is switched off
+;  - Program memory usage 14.8 KByte (without UCI 12.6 KByte)
 ;  - Upper/lower case character set is copied to RAM at $D000
 ;  - Every input is converted to ASCII
 ;  - Characters not available on the keyboard can be entered manually with F8
 ;  - German UTF-8 umlauts are shown as own characters, no conversion in the text
-;  - Files too large for memory can be loaded in parts (e.g. to read a whole book)
 ;  - Before saving to disk, the free space is checked
-;  - Supported file access via the UCI interface (Ultimate 64, C64 Ultimate)
-;  - UCI: Files too large for memory are loaded automatically in chunks as you scroll
-;  - Disk images and programs (e.g. .d64, .prg) are not loaded or saved in the editor (optional)
+;  - File access via the UCI interface (Ultimate 64, C64 Ultimate)
+;  - UCI: Files too large for memory are streamed, e.g. to read a whole book:
+;    while scrolling, the next or previous part is loaded automatically
+;    (the info line shows the part, e.g. Part 2/4)
+;  - Disk: Files too large for memory can be loaded in parts
+;  - A loaded text section is not saved under its old file name
+;  - Disk images and programs (e.g. .d64, .prg) are not loaded or saved (optional)
 ;
 ;  Keys:
-;    F1 = Save  F3 = Load  F5 = New  F7 = Exit  F8 = ASCII code input
+;    F1 = Save  F3 = Load  F5 = New  F7 = Quit  F8 = ASCII code input
 ;    STOP = Cancel (in the file browser and prompts)
 ;
 ;    Cursor keys =  Navigation       HOME    =  Start of line
 ;    DEL         =  Backspace        HOME 2x =  Start of text/file
 ;    SHIFT+DEL   =  Delete (INST)    CLR     =  End of text/file (SHIFT+HOME)
 ;    RETURN      =  New line         F4 / F6 =  Page up / down
-;    CTRL+I      =  Tab              F2      =  Display control characters on/off
+;    CTRL+I      =  Tab              F2      =  Show control characters
 ;
 ;  Direct character input on the C64 keyboard:
 ;        Pound key                   =  Backslash \
@@ -45,7 +48,7 @@
 ;        SHIFT+:                     =  Square bracket [
 ;        SHIFT+;                     =  Square bracket ]
 ;        C= + A / O / U              =  Umlaut ae oe ue (again at once: AE OE UE)
-;        C= + S                      =  Sz
+;        C= + S                      =  sz
 ;        C= + P                      =  Section sign (paragraph)
 ;        C= + G                      =  Degree
 ;        C= + Minus                  =  Dash
@@ -70,6 +73,16 @@
 ;               8222 / 8220 = German quotes  8218 / 8216 = single quotes
 ;               8211 = dash  8230 = ellipsis  8217 = apostrophe
 ;                             
+;  Alternative character display:
+;        { } ~ ` ^ \ = shown as own characters
+;        Tab, line feed and space = visible with F2 (arrow, return arrow, dot)
+;        UTF-8 German umlauts = shown as own characters
+;        UTF-8 chevrons << >> = shown as own characters
+;        UTF-8 section sign, degree, superscript 2 and 3, micro, e-acute,
+;        (C), (R), German and single quotes, apostrophe, dash, ellipsis
+;        = own characters
+;        (quotes, dash and ellipsis are kept as 2 bytes in memory)
+;
 ;  Starting the editor - from disk with LOAD"TEXTEDITOR",8 and RUN
 ;
 ;  File browser for loading (F3) and saving (F1) files:
@@ -87,7 +100,7 @@
 ;
 ;    The file name can be edited manually at any time.
 ;    Overwriting a file has to be confirmed.
-;    Wildcards: * ? can be used to select files to load.
+;    Wildcards: * ? are allowed for selecting files, but not when saving.
 ;    Optionally, entering $ re-reads the drive contents.
 ;    The maximum length of file names is 25 characters for UCI and 16 for disks.
 ;    UCI access distinguishes between upper and lower case.
@@ -456,7 +469,7 @@ OWNCHARS .macro
 
 ; ---- Memory layout
 BUF     = varaend               ; Text memory: start (behind the variables)
-BUFEND  = $cf00                 ; Text memory: end
+BUFEND  = UHI                   ; Text memory: end (without UCI $CF00, see start)
 SCREEN  = $fc00                 ; Screen memory (RAM under the KERNAL, VIC bank 3)
 TROWS   = 23                    ; Text lines on the screen
 STAT    = SCREEN+23*40          ; Position of the status line (help/messages)
@@ -474,10 +487,13 @@ UCI_CMD  = $df1d                ; write: command, read: ID ($C9)
 UCI_DATA = $df1e                ; read: response data
 UCI_STAT = $df1f                ; read: status text
 URBUF   = $0400                 ; Response buffer (1024 bytes, $0400-$07FF)
-UCBUF   = progend               ; Command buffer (512 bytes) behind the program
-USTAT   = UCBUF+512             ; Status text of the UCI (80 bytes)
-VARA    = USTAT+80              ; Variables, the text memory follows
-VARB    = BUFEND+1              ; Large buffers ($CF01-$CFFF)
+UCODE   = uimgend-uimg          ; UCI part: length of the code
+UPAGES  = (UCODE+255)>>8        ; pages to copy
+UHI     = ($cf00-UCODE-512)&$ff00 ; UCI part: start (page) at the text end
+UCBUF   = UHI+UCODE             ; Command buffer (512 bytes) behind the UCI part
+USTAT   = $033c                 ; Status text (80 bytes, cassette buffer)
+VARA    = progend               ; Variables, the text memory follows
+VARB    = $cf01                 ; Large buffers ($CF01-$CFFF)
 ;   Files too large (drive U) are loaded in parts
 PLEN    = $7800                 ; read at most 30 KByte per part
 POVL    = 500                   ; fixed: 500 bytes from the end of the previous
@@ -681,13 +697,28 @@ msg     .macro
 
 start   lda #$36                ; BASIC ROM off, KERNAL and I/O on
         sta $01
+        ldx #16                 ; UCI there?  (ID readable several times)
+-       jsr ucihere
+        bcs +
+        dex
+        bne -
+        ldx #>uimg              ; yes: copy the UCI part to UHI
+        ldy #>UHI               ; (before the variables are cleared,
+        lda #UPAGES             ; they lie on its copy in the file)
+        jsr cpages
+        clc
++       php
         lda #0                  ; Clear the variables
         tax
 -       sta VARA,x
         sta BUF-$100,x          ; (VARA up to BUF)
-        sta BUFEND,x            ; (BUFEND to $CFFF)
+        sta VARB-1,x            ; ($CF00 to $CFFF)
         inx
         bne -
+        plp
+        bcs +
+        inc ucion               ; UCI part copied (ucidet checks more)
++
         lda #<nmiret            ; NMI vector in the RAM under the KERNAL
         sta $fffa               ; (only used while the KERNAL
         lda #>nmiret            ; is switched off for the file list)
@@ -767,8 +798,20 @@ start   lda #$36                ; BASIC ROM off, KERNAL and I/O on
         lda #0
         sta statshow
         sta flen
-        jsr newtext
-        jsr ucidet              ; UCI interface present?
+        lda ucion               ; UCI interface present?
+        beq +
+        jsr ucidet
++       lda ucion
+        bne +
+        lda #>$cf00             ; no: the text memory reaches up to $CF00
+        sta bp1                 ; (the UCI part becomes text memory)
+        sta bp2
+        sta bp3
+        sta bp4
+        lda #>($cf00-BUF)
+        sta bp5
+        sta bp6
++       jsr newtext
 
 ; ---------------------------------------------------------------------
 ;  Main loop
@@ -797,12 +840,13 @@ OWNEND
         .cerror OWNEND-OWNC != (128-OWN1)*8, "OWNCHARS needs 34 characters (94-127)"
 
 ; Copy 2 KB from page X to page Y
-cp2k    stx p+1
+cp2k    lda #8                  ; 8 x 256 bytes = 2 KB
+cpages  stx p+1                 ; A pages from page X to page Y
         sty q+1
+        tax
         lda #0
         sta p
         sta q
-        ldx #8                  ; 8 x 256 bytes = 2 KB
         ldy #0
 -       lda (p),y
         sta (q),y
@@ -854,6 +898,7 @@ dsp_rt  rts
         beq ds_dir
 +       lda cur+1               ; (BUFEND = $xx00: high byte is enough)
         cmp #>BUFEND
+bp1     = *-1                   ; (patched at the start, as bp2-bp6)
         bne ds_rt2
         dec sredo
 ds_dir  ldx kidx                ; keys 0-2 forward, 3-5 back
@@ -1155,10 +1200,12 @@ newtext lda #0                  ; no streaming, nothing changed
         sta cur
         sta top
         lda #>BUFEND
+bp2     = *-1
         sta cur+1
         sta top+1
         lda #0                  ; end marker 0 behind the text
         sta BUFEND
+bp3     = *-1
         jmp setgap
 
 ; put marker 0 at the start of the gap (if there is one)
@@ -1429,6 +1476,18 @@ k_clr   lda stream              ; CLR: end of the text,
 k_top   jsr tstart
         jmp moveto
 
+rowsc   lda rowlo,y             ; sc = screen line Y
+        sta sc
+        lda rowhi,y
+        sta sc+1
+        rts
+
+rcolt   jsr rowstart            ; p = start of the cursor line,
+        jsr calccol             ; tmp = ccol = column of the cursor
+        lda ccol
+        sta tmp
+        rts
+
 curp    lda cur                 ; p = cursor
         sta p
         lda cur+1
@@ -1445,6 +1504,7 @@ totop   jsr k_top               ; cursor and top to the start of the text
 k_end   lda #<BUFEND
         sta p
         lda #>BUFEND
+bp4     = *-1
         sta p+1
         jmp moveto
 
@@ -1591,27 +1651,18 @@ k_pgup  jsr pg_beg
 +       jmp movecol
 
 ; find the start of the line and the column of the cursor, count 20 lines
-pg_beg  jsr rowstart
-        jsr calccol
-        lda ccol
-        sta tmp
+pg_beg  jsr rcolt
         lda #20
         sta cnt2
         rts
 
-k_down  jsr rowstart
-        jsr calccol             ; ccol = column of the cursor
-        lda ccol
-        sta tmp                 ; remember the wanted column (tmp)
+k_down  jsr rcolt               ; tmp = column of the cursor
         jsr nextrow
         bcs kd_rt               ; last line
         jmp movecol
 kd_rt   rts
 
-k_up    jsr rowstart
-        jsr calccol
-        lda ccol
-        sta tmp
+k_up    jsr rcolt
         jsr isbeg
         beq ku_rt               ; already in the first line
         jsr prevrow
@@ -1788,18 +1839,14 @@ pw      lda p
         lda p+1
         sta r+1
         jsr nextrow
-        bcs pw_dn
+        bcs rs_dn
         lda p
         cmp q
         bne pw
         lda p+1
         cmp q+1
         bne pw
-pw_dn   lda r
-        sta p
-        lda r+1
-        sta p+1
-        rts
+        beq rs_dn               ; (always)
 
 ; ---------------------------------------------------------------------
 ;  Screen output
@@ -1874,7 +1921,7 @@ draw    lda #BORDCOL            ; text area: normal border color
         bpl -
         lda #0
         sta bcols
-        lda #<m_pg              ; info line: F7 Exit again
+        lda #<m_pg              ; info line: F7 Quit again
         ldy #>m_pg
         jsr infopg
 dr_go
@@ -1886,10 +1933,7 @@ dr_go
         sta drow
         ldx #0
 dr_row  ldy drow
-        lda rowlo,y
-        sta sc
-        lda rowhi,y
-        sta sc+1
+        jsr rowsc
         ldy #0
         jmp dr_ch
 dr_zero #gapjmp p, dr_ch         ; gap: continue reading behind it
@@ -1962,10 +2006,7 @@ dr_next inc drow
         beq +
         jmp dr_row
 +       ldy crow                ; cursor = inverted character
-        lda rowlo,y
-        sta sc
-        lda rowhi,y
-        sta sc+1
+        jsr rowsc
         ldy ccol
         ldx $01                 ; read the screen: KERNAL off
         php
@@ -2273,7 +2314,7 @@ cf_y    sec
         rts
 
 ; ---------------------------------------------------------------------
-;  New / Exit / ASCII code
+;  New / Quit / ASCII code
 ; ---------------------------------------------------------------------
 k_new   jsr stclear
         #msg m_new
@@ -2363,18 +2404,7 @@ kc_three
         sta ubuf
         dec ulen
         bne kc_put
-kc_two  lda uval+1
-        asl
-        asl
-        sta u2
-        lda uval
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        ora u2
+kc_two  jsr hi6                 ; (below 2048: bits 6-10)
         ora #$c0
         sta ubuf
         lda uval
@@ -2541,9 +2571,9 @@ gn_bk   txa                     ; move the pointer
         lda bkhand,x
         pha
         rts
-bkeys   .byte $11,$91,$8b,$8a,$13,$88
+bkeys   .byte $11,$91,$8b,$8a,$13,$88,$9d
 nbkeys  = * - bkeys
-bkhand  .word bk_dn-1,bk_up-1,bk_pd-1,bk_pu-1,bk_hm-1,bk_help-1
+bkhand  .word bk_dn-1,bk_up-1,bk_pd-1,bk_pu-1,bk_hm-1,bk_help-1,bk_back-1
 bk_dn   ldx bsel
         inx
         cpx bcount
@@ -2579,6 +2609,20 @@ bk_mv   jsr bdraw
 bk_no   lda #1                  ; pointer key pressed last
         sta bmoved              ; (also at the start/end of the list)
         jmp gn_lp
+
+; SHIFT+CRSR LEFT: one level up, like RETURN on .. (disk and UCI
+; root: drive selection, UCI: folder up).  No effect in the drive
+; selection.  Only one step per key press: wait for the release,
+; then drop the repeats from the keyboard buffer.
+bk_back lda blevel
+        bne bb_rel
+        jmp gn_lp
+bb_rel  lda $c5                 ; KERNAL: matrix code, $40 = no key
+        cmp #$40
+        bne bb_rel
+        lda #0
+        sta $c6                 ; clear the keyboard buffer
+        jmp gn_upd
 
 ; F7: show help over the list, any key: back to the list
 bk_help lda #0                  ; title
@@ -2970,55 +3014,6 @@ badd    lda bcount
         jsr bput
         inc bcount
 +       rts
-
-; UCI: read the folder
-bl_uci  lda #$12                ; GET_PATH = title
-        jsr ucmd
-        lda #0
-        sta llen
-        ldx #<cb_path
-        ldy #>cb_path
-        jsr runcb
-        bcs bu_err
-        ldx #0
-        stx broot
--       cpx llen
-        beq +
-        lda lbuf,x
-        sta btit,x
-        inx
-        bne -
-+       stx btlen
-        cpx #1                  ; path "/" = root
-        bne +
-        lda lbuf
-        cmp #'/'
-        bne +
-        inc broot
-+       jsr bl_init
-        lda #$13                ; OPEN_DIR
-        jsr ucmd
-        jsr ucirun
-        bcs bu_err
-        lda USTAT               ; "01,DIRECTORY EMPTY": nothing to read
-        cmp #'0'
-        bne bu_err
-        lda USTAT+1
-        cmp #'1'
-        beq bu_ok
-        jsr uciok
-        bcs bu_err
-        lda #$14                ; READ_DIR
-        jsr ucmd
-        ldx #<cb_bent
-        ldy #>cb_bent
-        jsr runcb
-        bcs bu_err
-bu_ok   clc
-        rts
-bu_err  jsr ushow
-        sec
-        rts
 
 ; One directory entry of the UCI: URBUF = attribute, name
 ; Carry set: STOP pressed (stop reading)
@@ -3547,10 +3542,7 @@ dl_end  sec
 
 ; Clear line drow2, sc points to the line afterwards
 sd_clr  ldy drow2
-        lda rowlo,y
-        sta sc
-        lda rowhi,y
-        sta sc+1
+        jsr rowsc
         ldy #39
         lda #$20
 -       sta (sc),y
@@ -3649,6 +3641,7 @@ needblk sec                     ; length = memory - free
         sbc u2
         sta blen
         lda #>(BUFEND-BUF)
+bp5     = *-1
         sbc u2+1
         sta blen+1
         lda #0
@@ -3878,6 +3871,11 @@ showdrv ldy #0
         bne -
 +       jmp stshw
 
+; Close channel 15 (command channel)
+cl15    lda #15
+        jsr CLOSE
+        jmp CLRCHN
+
 ; Show the status line message (statshow), carry set = error
 sterr   sec
 stshw   lda #1
@@ -3995,9 +3993,7 @@ ks_plain
         jsr open15
         bcc +
         jmp dev_err
-+       lda #15                 ; close the channel: discard the error state
-        jsr CLOSE               ; (e.g. 62 when deleting)
-        jsr CLRCHN
++       jsr cl15                 ; close the channel: discard the error state
         jsr wrtext
         bcc +
         jmp dev_err
@@ -4022,9 +4018,7 @@ ks_safe jsr usetmp
         jsr open15
         bcs ks_dev
         jsr drvstat
-        lda #15
-        jsr CLOSE
-        jsr CLRCHN
+        jsr cl15
         jmp shownok
 ks_werr jsr stclear             ; show the write error,
         jsr showdrv             ; delete the helper file,
@@ -4040,9 +4034,7 @@ ks_dev  jsr usename
 scratch jsr setscratch
         jsr open15
         bcs +
-        lda #15
-        jsr CLOSE
-        jsr CLRCHN
+        jsr cl15
         clc
 +       rts
 
@@ -4130,9 +4122,7 @@ sv_end  jsr CLRCHN
         lda #2
         jsr CLOSE
         jsr drvstat
-        lda #15
-        jsr CLOSE
-        jsr CLRCHN
+        jsr cl15
         clc
         rts
 
@@ -4168,10 +4158,7 @@ kl_do   jsr extchk              ; blocked file extension?
 +       jsr dopen
         bcc +
         rts                     ; error (message is shown)
-+       jsr newtext
-        jsr trmark              ; up to the end: text incomplete
-        lda #0
-        sta toobig
++       jsr ldnew
 ld_lp   jsr CHRIN
         sta chr
         jsr READST
@@ -4221,6 +4208,14 @@ ld_err  jsr closeall
         jsr stclear
         jsr showdrv
         sec                     ; error
+        rts
+
+; New text for loading: up to the end the text is incomplete
+; (write protection), toobig = 0.  A = 0 afterwards
+ldnew   jsr newtext
+        jsr trmark
+        lda #0
+        sta toobig
         rts
 
 ; Open the file fname on the disk for reading, input from it
@@ -4315,10 +4310,7 @@ dk_sk   lda uskip
         sbc #0
         sta uskip+2
         jmp dk_sk
-dk_go   jsr newtext
-        jsr trmark              ; a part: text incomplete
-        lda #0
-        sta toobig
+dk_go   jsr ldnew               ; a part: text incomplete
         sta wfst
 dk_lp   jsr CHRIN
         sta chr
@@ -4357,46 +4349,6 @@ shownok jsr stclear
         rts
 
 
-; ---------------------------------------------------------------------
-;  UCI interface (Ultimate Command Interface)
-;  Command: bytes to UCI_CMD, then bit 0 in UCI_CTRL.
-;  Response: state in UCI_CTRL (bits 4-5), data from UCI_DATA (bit 7),
-;  status text from UCI_STAT (bit 6), acknowledge with bit 1 in UCI_CTRL.
-; ---------------------------------------------------------------------
-; Detect the UCI: ID $C9 readable several times and IDENTIFY responds
-; Then change to the start folder (m_uhome)
-ucidet  lda #0
-        sta ucion
-        ldx #16
--       lda UCI_CMD             ; ID: $C9 (or $49 with IRQ)
-        and #$7f
-        cmp #$49
-        bne ud_rt
-        nop
-        nop
-        dex
-        bne -
-        lda #$01                ; IDENTIFY
-        jsr ucmd
-        jsr ucirun
-        bcs ud_rt               ; no response
-        jsr uciok
-        bcs ud_rt
-        lda #1
-        sta ucion
-        lda #0                  ; UCI is the first drive
-        sta device
-        lda #$11                ; CHANGE_DIR start folder (m_uhome)
-        jsr ucmd
-        ldx #0
--       lda m_uhome,x
-        beq +
-        jsr uaddb
-        inx
-        bne -
-+       jsr ucirun
-ud_rt   rts
-
 ; Is the interface mapped in?  ID $C9 (or $49 with IRQ)
 ; Carry set: no
 ucihere lda UCI_CMD
@@ -4406,340 +4358,6 @@ ucihere lda UCI_CMD
         clc
         rts
 +       sec
-        rts
-
-; Start a command: target DOS (1) and command byte from A
-; Response data is discarded afterwards (ucbv = cb_none)
-ucmd    pha
-        lda #$01
-        sta UCBUF
-        pla
-        sta UCBUF+1
-        lda #2
-        sta ucl
-        lda #0
-        sta ucl+1
-        lda #<cb_none
-        sta ucbv
-        lda #>cb_none
-        sta ucbv+1
-        rts
-
-; Append the byte from A to the command (A and X are preserved)
-uaddb   sta ubt
-        clc
-        lda #<UCBUF
-        adc ucl
-        sta ux
-        lda #>UCBUF
-        adc ucl+1
-        sta ux+1
-        lda ubt
-        ldy #0
-        sta (ux),y
-        inc ucl
-        bne +
-        inc ucl+1
-+       rts
-
-; Append the file name
-uaddname
-        ldx #0
--       cpx flen
-        beq +
-        lda fname,x
-        jsr uaddb
-        inx
-        bne -
-+       rts
-
-; Append the helper name TE64.TMP
-uaddtmp ldx #0
--       lda m_tmp,x
-        beq +
-        jsr uaddb
-        inx
-        bne -
-+       rts
-
-; Send a command and process the response
-; Each response block (data in URBUF, length url) goes to the
-; routine in ucbv; it reports with carry set: abort.
-; Afterwards the status text is in USTAT (with 0 at the end), length ustl.
-; Carry set: no response (timeout), USTAT holds a message
-runcb   stx ucbv                ; response routine X (low), Y (high)
-        sty ucbv+1
-ucirun  lda #0
-        sta ustl
-        jsr ucihere             ; interface still mapped in?
-        bcc +
-        jmp ur_gone
-+       jsr uciidle
-        bcs ur_to
-        lda #<UCBUF              ; write the command
-        sta ux
-        lda #>UCBUF
-        sta ux+1
-        ldy #0
-        ldx ucl+1
-        beq ur_rest
--       lda (ux),y              ; full 256-byte pages
-        sta UCI_CMD
-        iny
-        bne -
-        inc ux+1
-        dex
-        bne -
-ur_rest ldx ucl
-        beq ur_push
--       lda (ux),y
-        sta UCI_CMD
-        iny
-        dex
-        bne -
-ur_push lda #$01                ; send the command
-        sta UCI_CTRL
-ur_blk  jsr uciwait              ; wait for a valid response
-        bcs ur_to
-        sta ust                 ; 2 = last block, 3 = more
-        jsr ucirdat             ; read data and status
-        jsr ucicb               ; process the block
-        bcs ur_ab
-        jsr uciack              ; acknowledge
-        bcs ur_to
-        lda ust
-        cmp #3
-        beq ur_blk              ; more blocks follow
-ur_ab   jsr uciabrt             ; end or abort: UCI to idle
-ur_end  ldx ustl
-        lda #0
-        sta USTAT,x
-        clc
-        rts
-ur_gone lda #0                  ; interface not there
-        sta ucion
-        lda #<m_unact
-        ldy #>m_unact
-        jmp ustset
-ur_to   lda UCI_CTRL            ; status register for the diagnosis
-        sta ustreg
-        jsr uciabrt             ; timeout: abort, message
-        ldx #0
--       lda m_uto,x
-        sta USTAT,x
-        beq +
-        inx
-        bne -
-+       lda #' '                ; diagnosis: command, location, status
-        sta USTAT,x
-        inx
-        lda UCBUF+1             ; command byte
-        jsr uhex
-        lda #' '
-        sta USTAT,x
-        inx
-        lda #'W'
-        sta USTAT,x
-        inx
-        lda uwhere
-        clc
-        adc #'0'
-        sta USTAT,x
-        inx
-        lda #' '
-        sta USTAT,x
-        inx
-        lda #'$'
-        sta USTAT,x
-        inx
-        lda ustreg
-        jsr uhex
-        lda #0
-        sta USTAT,x
-        stx ustl
-        sec
-        rts
-
-; Write the byte in A as two hex digits to USTAT,x
-uhex    pha
-        lsr
-        lsr
-        lsr
-        lsr
-        jsr uh_d
-        pla
-        and #$0f
-uh_d    cmp #10
-        bcc +
-        adc #6                  ; A-F (carry is set)
-+       adc #'0'
-        sta USTAT,x
-        inx
-        rts
-
-ucicb   jmp (ucbv)
-cb_none clc
-        rts
-
-; Read data (to URBUF, length url) and status (to USTAT)
-ucirdat lda #<URBUF
-        sta ur
-        lda #>URBUF
-        sta ur+1
-        lda #0
-        sta url
-        sta url+1
-        ldy #0
-rd_lp   lda UCI_CTRL
-        bpl rd_st               ; no more data
-        lda UCI_DATA
-        ldx url+1
-        cpx #4                  ; store at most 1024 bytes
-        bcs rd_lp
-        sta (ur),y
-        inc ur
-        bne +
-        inc ur+1
-+       inc url
-        bne rd_lp
-        inc url+1
-        jmp rd_lp
-rd_st   lda UCI_CTRL
-        and #$40
-        beq rd_rt               ; no more status
-        lda UCI_STAT
-        ldx ustl
-        cpx #79
-        bcs rd_st
-        sta USTAT,x
-        inc ustl
-        jmp rd_st
-rd_rt   rts
-
-; Wait as long as the UCI is busy
-; A = state afterwards: 0 idle, 2 last data, 3 more data
-; Carry set: no response (after about 6 seconds)
-uciwait lda #2                  ; location for the diagnosis
-        sta uwhere
-        jsr utoset
-uw_lp   lda UCI_CTRL
-        tax
-        and #$08                ; error bit: command not accepted
-        bne uw_er
-        txa
-        and #$20                ; bit 5: response available
-        bne uw_ok
-        jsr utodec
-        bcc uw_lp
-        rts
-uw_er   lda #4                  ; diagnosis: location 4 = error bit
-        sta uwhere
-        sec
-        rts
-uw_ok   txa
-        and #$30
-        lsr
-        lsr
-        lsr
-        lsr
-        clc
-        rts
-
-; Acknowledge the data and wait until the Ultimate has confirmed it
-; Carry set: no response
-uciack  lda #3                  ; location for the diagnosis
-        sta uwhere
-        lda #$02
-        sta UCI_CTRL
-        jsr utoset
--       lda UCI_CTRL
-        and #$02
-        beq +
-        jsr utodec
-        bcc -
-        rts
-+       clc
-        rts
-
-; Abort and wait until the UCI is idle again
-uciabrt lda #$04
-        sta UCI_CTRL
-        jsr utoset
--       lda UCI_CTRL
-        and #$34                ; abort done and idle?
-        beq +
-        jsr utodec
-        bcc -
-+       rts
-
-; Before a command: the UCI must be idle (state bits 0)
-; Clear the error bit; if data is still pending, acknowledge it;
-; abort only if it hangs.  Carry set: no response
-uciidle lda #1                  ; location for the diagnosis
-        sta uwhere
-        lda UCI_CTRL
-        and #$08
-        beq +
-        lda #$08                ; clear the error bit
-        sta UCI_CTRL
-+       jsr utoset
-ui_lp   lda UCI_CTRL
-        and #$34                ; idle without a pending abort
-        beq ui_ok
-        and #$30
-        beq +                   ; only an abort pending: wait
-        cmp #$10
-        beq +                   ; busy: wait
-        lda UCI_CTRL            ; data pending: acknowledge
-        and #$02
-        bne +
-        lda #$02
-        sta UCI_CTRL
-+       jsr utodec
-        bcc ui_lp
-        jsr uciabrt             ; hangs: abort
-        lda UCI_CTRL
-        and #$30
-        beq ui_ok
-        sec
-        rts
-ui_ok   clc
-        rts
-
-; Set the timeout and count it down (carry set: expired)
-utoset  lda #0
-        sta uto
-        sta uto+1
-        lda #4
-        sta uto+2
-        rts
-utodec  lda uto
-        bne ++
-        lda uto+1
-        bne +
-        lda uto+2
-        beq ut_end
-        dec uto+2
-+       dec uto+1
-+       dec uto
-        clc
-        rts
-ut_end  sec
-        rts
-
-; Check the status text: empty or "00..." = OK
-; Carry set: error
-uciok   lda ustl
-        beq +
-        lda USTAT
-        cmp #'0'
-        bne uo_err
-        lda USTAT+1
-        cmp #'0'
-        bne uo_err
-+       clc
-        rts
-uo_err  sec
         rts
 
 ; Show the status text of the UCI in the status line (empty = 00,OK)
@@ -4763,154 +4381,6 @@ ushow   ldx #0
 us_sh   jsr stclear
         jmp showdrv
 
-; ---------------------------------------------------------------------
-;  UCI: folders and directory
-; ---------------------------------------------------------------------
-; Change the folder.  The path is in fname, e.g. "TEXTE/", "..",
-; "/" or "/USB0/TEXTE/".  Each part is searched in the directory,
-; case does not matter, and changed to with the real spelling.
-; Carry set: error (the message is shown, fname is kept)
-ucicd   ldx flen                ; length without / at the end
-        stx cdlen
-        cpx #1
-        beq +
-        lda fname-1,x
-        cmp #'/'
-        bne +
-        dec cdlen
-+       lda #0
-        sta cdpos
-        lda fname               ; / at the start: from the root
-        cmp #'/'
-        bne cd_part
-        lda #'/'
-        sta cbuf
-        lda #1
-        sta cblen
-        jsr cd_cmd
-        bcs cd_err
-        inc cdpos
-cd_part lda cdpos               ; next part up to / or the end
-        cmp cdlen
-        bcs cd_done
-        ldx cdpos
-        ldy #0
--       cpx cdlen
-        beq +
-        lda fname,x
-        cmp #'/'
-        beq +
-        sta cbuf,y
-        iny
-        inx
-        bne -
-+       sty cblen
-        inx                     ; skip /
-        stx cdpos
-        lda cblen
-        beq cd_part             ; empty part (e.g. //)
-        cmp #2                  ; change to ".." directly
-        bne cd_find
-        lda cbuf
-        cmp #'.'
-        bne cd_find
-        lda cbuf+1
-        cmp #'.'
-        beq cd_go
-cd_find jsr cd_look             ; find the real spelling
-cd_go   jsr cd_cmd
-        bcs cd_err
-        jmp cd_part
-cd_done lda #0                  ; done: clear the name
-        sta flen
-        clc
-        rts
-cd_err  jsr ushow
-        sec
-        rts
-
-; CHANGE_DIR with the name in cbuf (length cblen)
-; Carry set: error (message in USTAT)
-cd_cmd  lda #$11
-        jsr ucmd
-        ldx #0
--       cpx cblen
-        beq +
-        lda cbuf,x
-        jsr uaddb
-        inx
-        bne -
-+       jsr ucirun
-        bcs +
-        jsr uciok
-+       rts
-
-; Find folder cbuf in the current directory (case does not matter).
-; Found: cbuf/cblen hold the real spelling afterwards.
-cd_look lda #0
-        sta cdfnd
-        lda #$13                ; OPEN_DIR
-        jsr ucmd
-        jsr ucirun
-        bcs cl_rt
-        jsr uciok
-        bcs cl_rt
-        lda #$14                ; READ_DIR, compare every entry
-        jsr ucmd
-        ldx #<cb_find
-        ldy #>cb_find
-        jsr runcb
-        lda cdfnd
-        beq cl_rt
-        ldx #0                  ; take over the spelling found
--       lda rbuf,x
-        sta cbuf,x
-        inx
-        cpx cdfnd
-        bne -
-        stx cblen
-cl_rt   rts
-
-; One directory entry: folder with the same name (case does not matter)?
-cb_find lda cdfnd               ; already found: skip the rest
-        bne cf_ok
-        lda URBUF               ; folders only
-        and #$10
-        beq cf_ok
-        lda url+1               ; very long entry: not a folder name
-        bne cf_ok
-        ldx #0
--       cpx cblen
-        beq cf_end
-        txa                     ; the name starts at URBUF+1
-        clc
-        adc #1
-        cmp url
-        bcs cf_ok               ; entry shorter
-        lda URBUF+1,x
-        jsr upcase
-        sta ubt
-        lda cbuf,x
-        jsr upcase
-        cmp ubt
-        bne cf_ok
-        inx
-        bne -
-cf_end  inx                     ; the entry must end here
-        cpx url
-        bcs +
-        lda URBUF,x
-        bne cf_ok
-+       ldx #0                  ; remember the real spelling
--       lda URBUF+1,x
-        sta rbuf,x
-        inx
-        cpx cblen
-        bne -
-        stx cdfnd
-cf_ok   clc
-        rts
-
 ; convert a-z to A-Z (ASCII)
 upcase  cmp #'a'
         bcc +
@@ -4918,359 +4388,6 @@ upcase  cmp #'a'
         bcs +
         and #$df
 +       rts
-
-; Path from the response into lbuf/llen (at most 40 characters)
-cb_path ldx #0
--       cpx url
-        beq +
-        cpx #40
-        bcs +
-        lda URBUF,x
-        beq +
-        sta lbuf,x
-        inx
-        bne -
-+       stx llen
-        clc
-        rts
-
-; ---------------------------------------------------------------------
-;  UCI: loading
-; ---------------------------------------------------------------------
-uload   lda sact                ; new load: begin with part 1
-        bne +
-        lda #1
-        sta ukk
-        lda #0
-        sta ukk+1
-+       jsr haswild             ; wildcards: find a matching file
-        bcc ul_open
-        jsr uglob
-        bcc ul_open             ; found: fname holds the real name
-        jmp ushow_nf
-ul_open jsr extchk              ; blocked file extension?
-        bcc +
-        jmp ushow_ft
-+       lda #$02                ; OPEN_FILE for reading
-        jsr ucmd
-        lda #$01
-        jsr uaddb
-        jsr uaddname
-        jsr ucirun
-        bcc +
-        jmp ul_err
-+
-        jsr uciok
-        bcc +
-        jmp ul_err
-+
-        lda #$07                ; FILE_INFO: file size
-        jsr ucmd
-        ldx #<cb_info
-        ldy #>cb_info
-        jsr runcb
-        bcc +
-        jmp ul_cerr
-+
-        jsr uciok
-        bcc +
-        jmp ul_cerr
-+       jsr upick               ; too big: choose a part
-        bcc ul_go
-        cmp #0
-        bne +
-        jmp ul_cerr             ; error while seeking
-+       sec                     ; cancelled (file is closed)
-        rts
-ul_go   jsr newtext
-        jsr trmark              ; up to the end: text incomplete
-        lda #0
-        sta toobig
-        sta wfst
-        sta tfound
-        sta tsrch
-        ldx #3                  ; window position in the file
--       lda upos,x
-        sta wpos,x
-        dex
-        bpl -
-        lda sact                ; streaming: search the old place
-        beq ul_lp
-        lda smode
-        cmp #1
-        beq +
-        cmp #2
-        bne ul_lp
-+       sec                     ; ttgt = stgt - upos (only if < 64 KByte)
-        lda stgt
-        sbc upos
-        sta ttgt
-        lda stgt+1
-        sbc upos+1
-        sta ttgt+1
-        lda stgt+2
-        sbc upos+2
-        tax
-        lda stgt+3
-        sbc upos+3
-        bcc ul_lp
-        bne ul_lp
-        txa
-        bne ul_lp
-        inc tsrch
-ul_lp   lda lstop               ; end of the part reached?
-        beq +
-        jmp ul_done
-+
-        lda usize               ; anything left to read?
-        ora usize+1
-        ora usize+2
-        ora usize+3
-        beq ul_done
-        ldx #0                  ; chunk from usize
-        jsr mkchunk
-        lda #$04                ; READ_DATA
-        jsr ucmd
-        lda uchk
-        jsr uaddb
-        lda uchk+1
-        jsr uaddb
-        ldx #<cb_load
-        ldy #>cb_load
-        jsr runcb
-        bcs ul_cerr
-        lda toobig
-        bne ul_done             ; memory full
-        jsr uciok
-        bcs ul_cerr
-        ldx #0                  ; rest = rest - chunk
-        jsr subchunk
-        jmp ul_lp
-ul_done lda #$03                ; CLOSE_FILE
-        jsr ucmd
-        jsr ucirun
-        jmp ld_tail
-ul_cerr jsr ushow               ; show the error, close the file
-        lda #$03
-        jsr ucmd
-        jsr ucirun
-        jmp sterr
-ul_err  jsr ushow
-        sec
-        rts
-
-; ---------------------------------------------------------------------
-;  Drive U: streaming.  A file that is too big is loaded in parts
-;  (see upick).  At the end or start of a part the next or previous
-;  part is loaded on its own, the cursor stays at the same place.
-; ---------------------------------------------------------------------
-; Load part snew.  smode: 0 = start, 1 = forward, 2 = back, 3 = end
-; Carry set: not loaded (STOP at the question or error)
-sswitch lda dirty               ; changes in this part?
-        beq +
-        jsr stclear
-        #msg m_lost
-        jsr confirm
-        bcs +
-        jsr stclear
-        sec
-        rts
-+       ldy #0                  ; target in the file: forward = behind
-        lda smode               ; the window, back = its start
-        cmp #1
-        bne +
-        ldy #wendr-wbegr
-+       lda wbegr,y
-        ldx wbegr+1,y
-        clc
-        adc wpos
-        sta stgt
-        txa
-        adc wpos+1
-        sta stgt+1
-        lda wpos+2
-        adc #0
-        sta stgt+2
-        lda wpos+3
-        adc #0
-        sta stgt+3
-        jsr curp                 ; colb = bytes from the start of the line
-        jsr linestart
-        lda #0
-        sta colb
-        lda p
-        cmp cur
-        bne +
-        lda p+1
-        cmp cur+1
-        beq sw_cb
-+       sec
-        lda gs
-        sbc p
-        tax
-        lda gs+1
-        sbc p+1
-        beq +
-        ldx #255
-+       stx colb
-sw_cb   lda crow
-        sta crow0
-        lda snew
-        sta ukk
-        lda snew+1
-        sta ukk+1
-        lda #1
-        sta sact
-        lda #0
-        sta upart
-        lda device              ; the file is on drive U
-        sta sdev                ; (the browser may be on another drive)
-        lda #0
-        sta device
-        jsr spgo                ; folder of the file
-        bcs sw_err
-        ldx #0                  ; name of the file
--       lda tname,x
-        sta fname,x
-        inx
-        cpx tlen
-        bne -
-        stx flen
-        jsr uload
-        bcs sw_err
-        jsr sw_dev
-        clc
-        rts
-sw_dev  lda sdev                ; drive of the browser back
-        sta device
-        bne +                   ; browser on drive U: its list is old
-        lda #0
-        sta bvalid
-+       rts
-sw_err  jsr sw_dev
-        lda #0
-        sta sact
-        sta stream              ; no more streaming
-        jmp sterr
-
-; End of loading a part while streaming
-sw_tail jsr setgap              ; cursor at the end, all text before it
-        lda #0
-        sta sact
-        sta dirty
-        lda #1
-        sta stream
-        lda smode
-        cmp #3
-        beq sw_end
-        lda tfound
-        beq sw_nf
-        clc                     ; p = place found + column
-        lda tidx
-        adc #<BUF
-        sta p
-        lda tidx+1
-        adc #>BUF
-        sta p+1
-        ldx colb
--       beq +
-        ldy #0
-        lda (p),y
-        beq +
-        cmp #LF
-        beq +
-        #inc16 p
-        dex
-        jmp -
-+       jsr moveto
-        jsr rowstart            ; same screen line as before
-        lda crow0
-        sta tmp2
--       lda tmp2
-        beq +
-        jsr isbeg
-        beq +
-        jsr prevrow
-        dec tmp2
-        jmp -
-+       lda p
-        sta top
-        lda p+1
-        sta top+1
-        jmp sw_msg
-sw_nf   lda smode               ; not found: back = end, otherwise start
-        cmp #2
-        beq sw_end
-        jsr totop
-        jmp sw_msg
-sw_end  lda #<BUF               ; cursor stays at the end
-        sta top
-        lda #>BUF
-        sta top+1
-sw_msg  jsr stclear
-        jsr ld_pmsg
-        clc
-        rts
-
-; Remember the folder of the file (GET_PATH) for streaming
-spsave  lda #0
-        sta stream
-        lda #$12                ; GET_PATH
-        jsr ucmd
-        ldx #<cb_path
-        ldy #>cb_path
-        jsr runcb
-        bcs +
-        ldx llen
-        cpx #40                 ; too long: no streaming
-        bcs +
-        stx splen
--       lda lbuf,x
-        sta spath,x
-        dex
-        bpl -
-        lda #1
-        sta stream
-+       rts
-
-; Change to the remembered folder: "/" and then part by part
-; Carry set: error (the message is shown)
-spgo    lda #'/'
-        sta cbuf
-        lda #1
-        sta cblen
-        jsr cd_cmd
-        bcs sp_err
-        ldx #1
-sp_lp   cpx splen
-        bcs sp_ok
-        ldy #0
--       cpx splen
-        beq +
-        lda spath,x
-        cmp #'/'
-        beq +
-        sta cbuf,y
-        inx
-        iny
-        cpy #25
-        bcc -
-        bcs sp_err              ; part too long
-+       inx                     ; skip /
-        sty cblen
-        tya
-        beq sp_lp
-        txa
-        pha
-        jsr cd_cmd
-        pla
-        tax
-        bcc sp_lp
-sp_err  jsr ushow
-        sec
-        rts
-sp_ok   clc
-        rts
 
 ; ---------------------------------------------------------------------
 ;  Load a file that is too big in parts (drive U: streaming, disk: question)
@@ -5294,6 +4411,7 @@ upick   lda #0
         bne up_big
         lda usize+1
         cmp #>(BUFEND-BUF)
+bp6     = *-1
         bcc up_fit
         bne up_big
         lda usize
@@ -5863,35 +4981,6 @@ cb_info ldx #3
         clc
         rts
 
-; Take the bytes read into the text (skip NUL and CR)
-; Carry set: memory full
-cb_load lda #<URBUF
-        sta ur
-        lda #>URBUF
-        sta ur+1
-        lda url
-        sta ucnt2
-        lda url+1
-        sta ucnt2+1
-cl_lp   lda ucnt2
-        ora ucnt2+1
-        bne +
-        clc                     ; block done
-        rts
-+       ldy #0
-        lda (ur),y
-        jsr pbyte
-        bcc +
-        rts                     ; memory full
-+       inc ur
-        bne +
-        inc ur+1
-+       lda ucnt2
-        bne +
-        dec ucnt2+1
-+       dec ucnt2
-        jmp cl_lp
-
 ; One byte of the file (A) into the text, with the rules for parts
 ; (NUL and CR are left out).  Carry set: memory full
 pbyte   sta cbyte
@@ -6043,6 +5132,941 @@ pstore  sta pbyt
         rts
 
 ; ---------------------------------------------------------------------
+;  Texts (ASCII, ending with 0) and variables
+; ---------------------------------------------------------------------
+m_help  .null "F1 Save  F3 Load  F5 New  F8 ASCII Code"
+m_pg    .null "F4 PgUp  F6 PgDn  F7 Quit  "
+m_pgb   .null "F4 PgUp  F6 PgDn  F7 Help  "
+m_hlpt  .null "HELP:"
+HC      = 8                     ; help: column of the explanations
+m_hlp   .byte 0
+        .null "CRSR", HC, "select"
+        .null "LEFT", HC, "level up"
+        .null "F4/F6", HC, "page"
+        .null "HOME", HC, "top"
+        .null "F2", HC, "show ctrl chars"
+        .null "STOP", HC, "cancel"
+        .byte $ff
+m_free  .null "Free:"
+m_sname .null " SAVE: "
+m_lname .null " LOAD: "
+m_new   .null " Clear text? (Y/N)"
+m_quit  .null " Quit editor? (Y/N)"
+m_code  .null " Text code (e.g. 33-126): "
+m_full  .null " Memory full!"
+m_loaded .null " READY."
+m_big   .null " File too big - truncated!"
+m_lost  .null " Changes will be lost! Continue? (Y/N)"
+m_pask  .null " File too big! Part (1-"
+m_pask2 .null "): "
+m_part  .null " Part "
+m_pof   .null " of "
+m_pld   .null " loaded."
+m_trunc .null " Text truncated - use a new name!"
+m_dev   .null " Drive not ready!"
+m_dfull .null " Disk full! Nothing saved."
+m_drv   .null "Drive "
+m_drvs  .null "DRIVES:"
+m_bfree .null " BLKS FREE"
+m_dollar .null "$"
+m_tmp   .null "TE64.TMP"
+m_uci   .null "U"
+m_uto   .null "UCI: no response"
+m_unact .null "UCI inactive (please check $DF00-$DFFF)"
+m_repl  .null " File exists. Replace? (Y/N)"
+m_nofile .null "FILE NOT FOUND"
+m_ftype .null "UCI, FILE TYPE MISMATCH"
+m_ftyp8 .null "FILE TYPE NOT ALLOWED"
+xblock  #BLOCKED                ; blocked extensions (option above)
+        .byte 0
+m_lding .null " LOADING..."
+m_sving .null " SAVING..."
+m_uok   .null "00,OK"
+
+progend
+        .cerror (BUFEND & $ff) != 0, "BUFEND must be at a page start"
+        .cerror wendr != wbegr+2, "wendr must follow wbegr"
+        .cerror (SCREEN>>14) != (CHARRAM>>14), "screen and character set not in one VIC bank"
+        .cerror CHARRAM & $7ff, "character set not on a 2 KB boundary"
+        .cerror BLIST+BMAX*BRECL > SCREEN, "file list overlaps the screen"
+        .cerror BUF-VARA > $200, "variables A too large to clear"
+        .cerror UCBUF+512 > $cf00, "UCI part does not fit below $CF00"
+        .cerror BUFEND-BUF < PLEN+PMARG, "text memory too small for streaming"
+        .cerror ((BUFEND-BUF)&$ff) != (($cf00-BUF)&$ff), "BUFEND low byte must not change"
+        .cerror uimg < VARA, "UCI part must lie behind the program"
+
+; ---------------------------------------------------------------------
+;  UCI part.  In the program file behind the program.  At the start it
+;  is copied to UHI (end of the text memory) if a UCI is there,
+;  otherwise this memory belongs to the text.
+; ---------------------------------------------------------------------
+        .align $100
+uimg    .logical UHI
+        .byte 0                 ; end mark of the text memory (BUFEND)
+; ---------------------------------------------------------------------
+;  UCI interface (Ultimate Command Interface)
+;  Command: bytes to UCI_CMD, then bit 0 in UCI_CTRL.
+;  Response: state in UCI_CTRL (bits 4-5), data from UCI_DATA (bit 7),
+;  status text from UCI_STAT (bit 6), acknowledge with bit 1 in UCI_CTRL.
+; ---------------------------------------------------------------------
+; Detect the UCI: IDENTIFY responds (the ID was checked at the start)
+; Then change to the start folder (m_uhome)
+ucidet  lda #0
+        sta ucion
+        lda #$01                ; IDENTIFY
+        jsr ucmd
+        jsr ucirun
+        bcs ud_rt               ; no response
+        jsr uciok
+        bcs ud_rt
+        lda #1
+        sta ucion
+        lda #0                  ; UCI is the first drive
+        sta device
+        lda #$11                ; CHANGE_DIR start folder (m_uhome)
+        jsr ucmd
+        ldx #0
+-       lda m_uhome,x
+        beq +
+        jsr uaddb
+        inx
+        bne -
++       jsr ucirun
+ud_rt   rts
+
+; Start a command: target DOS (1) and command byte from A
+; Response data is discarded afterwards (ucbv = cb_none)
+ucmd    pha
+        lda #$01
+        sta UCBUF
+        pla
+        sta UCBUF+1
+        lda #2
+        sta ucl
+        lda #0
+        sta ucl+1
+        lda #<cb_none
+        sta ucbv
+        lda #>cb_none
+        sta ucbv+1
+        rts
+
+; Append the byte from A to the command (A and X are preserved)
+uaddb   sta ubt
+        clc
+        lda #<UCBUF
+        adc ucl
+        sta ux
+        lda #>UCBUF
+        adc ucl+1
+        sta ux+1
+        lda ubt
+        ldy #0
+        sta (ux),y
+        inc ucl
+        bne +
+        inc ucl+1
++       rts
+
+; Append the file name
+uaddname
+        ldx #0
+-       cpx flen
+        beq +
+        lda fname,x
+        jsr uaddb
+        inx
+        bne -
++       rts
+
+; Append the helper name TE64.TMP
+uaddtmp ldx #0
+-       lda m_tmp,x
+        beq +
+        jsr uaddb
+        inx
+        bne -
++       rts
+
+; Send a command and process the response
+; Each response block (data in URBUF, length url) goes to the
+; routine in ucbv; it reports with carry set: abort.
+; Afterwards the status text is in USTAT (with 0 at the end), length ustl.
+; Carry set: no response (timeout), USTAT holds a message
+ucclose lda #$03                ; CLOSE_FILE
+        jsr ucmd
+        jmp ucirun
+
+runcb   stx ucbv                ; response routine X (low), Y (high)
+        sty ucbv+1
+ucirun  lda #0
+        sta ustl
+        jsr ucihere             ; interface still mapped in?
+        bcc +
+        jmp ur_gone
++       jsr uciidle
+        bcs ur_to
+        lda #<UCBUF              ; write the command
+        sta ux
+        lda #>UCBUF
+        sta ux+1
+        ldy #0
+        ldx ucl+1
+        beq ur_rest
+-       lda (ux),y              ; full 256-byte pages
+        sta UCI_CMD
+        iny
+        bne -
+        inc ux+1
+        dex
+        bne -
+ur_rest ldx ucl
+        beq ur_push
+-       lda (ux),y
+        sta UCI_CMD
+        iny
+        dex
+        bne -
+ur_push lda #$01                ; send the command
+        sta UCI_CTRL
+ur_blk  jsr uciwait              ; wait for a valid response
+        bcs ur_to
+        sta ust                 ; 2 = last block, 3 = more
+        jsr ucirdat             ; read data and status
+        jsr ucicb               ; process the block
+        bcs ur_ab
+        jsr uciack              ; acknowledge
+        bcs ur_to
+        lda ust
+        cmp #3
+        beq ur_blk              ; more blocks follow
+ur_ab   jsr uciabrt             ; end or abort: UCI to idle
+ur_end  ldx ustl
+        lda #0
+        sta USTAT,x
+        clc
+        rts
+ur_gone lda #0                  ; interface not there
+        sta ucion
+        lda #<m_unact
+        ldy #>m_unact
+        jmp ustset
+ur_to   lda UCI_CTRL            ; status register for the diagnosis
+        sta ustreg
+        jsr uciabrt             ; timeout: abort, message
+        ldx #0
+-       lda m_uto,x
+        sta USTAT,x
+        beq +
+        inx
+        bne -
++       lda #' '                ; diagnosis: command, location, status
+        sta USTAT,x
+        inx
+        lda UCBUF+1             ; command byte
+        jsr uhex
+        lda #' '
+        sta USTAT,x
+        inx
+        lda #'W'
+        sta USTAT,x
+        inx
+        lda uwhere
+        clc
+        adc #'0'
+        sta USTAT,x
+        inx
+        lda #' '
+        sta USTAT,x
+        inx
+        lda #'$'
+        sta USTAT,x
+        inx
+        lda ustreg
+        jsr uhex
+        lda #0
+        sta USTAT,x
+        stx ustl
+        sec
+        rts
+
+; Write the byte in A as two hex digits to USTAT,x
+uhex    pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr uh_d
+        pla
+        and #$0f
+uh_d    cmp #10
+        bcc +
+        adc #6                  ; A-F (carry is set)
++       adc #'0'
+        sta USTAT,x
+        inx
+        rts
+
+ucicb   jmp (ucbv)
+cb_none clc
+        rts
+
+; Read data (to URBUF, length url) and status (to USTAT)
+ucirdat lda #<URBUF
+        sta ur
+        lda #>URBUF
+        sta ur+1
+        lda #0
+        sta url
+        sta url+1
+        ldy #0
+rd_lp   lda UCI_CTRL
+        bpl rd_st               ; no more data
+        lda UCI_DATA
+        ldx url+1
+        cpx #4                  ; store at most 1024 bytes
+        bcs rd_lp
+        sta (ur),y
+        inc ur
+        bne +
+        inc ur+1
++       inc url
+        bne rd_lp
+        inc url+1
+        jmp rd_lp
+rd_st   lda UCI_CTRL
+        and #$40
+        beq rd_rt               ; no more status
+        lda UCI_STAT
+        ldx ustl
+        cpx #79
+        bcs rd_st
+        sta USTAT,x
+        inc ustl
+        jmp rd_st
+rd_rt   rts
+
+; Wait as long as the UCI is busy
+; A = state afterwards: 0 idle, 2 last data, 3 more data
+; Carry set: no response (after about 6 seconds)
+uciwait lda #2                  ; location for the diagnosis
+        sta uwhere
+        jsr utoset
+uw_lp   lda UCI_CTRL
+        tax
+        and #$08                ; error bit: command not accepted
+        bne uw_er
+        txa
+        and #$20                ; bit 5: response available
+        bne uw_ok
+        jsr utodec
+        bcc uw_lp
+        rts
+uw_er   lda #4                  ; diagnosis: location 4 = error bit
+        sta uwhere
+        sec
+        rts
+uw_ok   txa
+        and #$30
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        rts
+
+; Acknowledge the data and wait until the Ultimate has confirmed it
+; Carry set: no response
+uciack  lda #3                  ; location for the diagnosis
+        sta uwhere
+        lda #$02
+        sta UCI_CTRL
+        jsr utoset
+-       lda UCI_CTRL
+        and #$02
+        beq +
+        jsr utodec
+        bcc -
+        rts
++       clc
+        rts
+
+; Abort and wait until the UCI is idle again
+uciabrt lda #$04
+        sta UCI_CTRL
+        jsr utoset
+-       lda UCI_CTRL
+        and #$34                ; abort done and idle?
+        beq +
+        jsr utodec
+        bcc -
++       rts
+
+; Before a command: the UCI must be idle (state bits 0)
+; Clear the error bit; if data is still pending, acknowledge it;
+; abort only if it hangs.  Carry set: no response
+uciidle lda #1                  ; location for the diagnosis
+        sta uwhere
+        lda UCI_CTRL
+        and #$08
+        beq +
+        lda #$08                ; clear the error bit
+        sta UCI_CTRL
++       jsr utoset
+ui_lp   lda UCI_CTRL
+        and #$34                ; idle without a pending abort
+        beq ui_ok
+        and #$30
+        beq +                   ; only an abort pending: wait
+        cmp #$10
+        beq +                   ; busy: wait
+        lda UCI_CTRL            ; data pending: acknowledge
+        and #$02
+        bne +
+        lda #$02
+        sta UCI_CTRL
++       jsr utodec
+        bcc ui_lp
+        jsr uciabrt             ; hangs: abort
+        lda UCI_CTRL
+        and #$30
+        beq ui_ok
+        sec
+        rts
+ui_ok   clc
+        rts
+
+; Set the timeout and count it down (carry set: expired)
+utoset  lda #0
+        sta uto
+        sta uto+1
+        lda #4
+        sta uto+2
+        rts
+utodec  lda uto
+        bne ++
+        lda uto+1
+        bne +
+        lda uto+2
+        beq ut_end
+        dec uto+2
++       dec uto+1
++       dec uto
+        clc
+        rts
+ut_end  sec
+        rts
+
+; Check the status text: empty or "00..." = OK
+; Carry set: error
+uciok   lda ustl
+        beq +
+        lda USTAT
+        cmp #'0'
+        bne uo_err
+        lda USTAT+1
+        cmp #'0'
+        bne uo_err
++       clc
+        rts
+uo_err  sec
+        rts
+
+; ---------------------------------------------------------------------
+;  UCI: folders and directory
+; ---------------------------------------------------------------------
+; Change the folder.  The path is in fname, e.g. "TEXTE/", "..",
+; "/" or "/USB0/TEXTE/".  Each part is searched in the directory,
+; case does not matter, and changed to with the real spelling.
+; Carry set: error (the message is shown, fname is kept)
+ucicd   ldx flen                ; length without / at the end
+        stx cdlen
+        cpx #1
+        beq +
+        lda fname-1,x
+        cmp #'/'
+        bne +
+        dec cdlen
++       lda #0
+        sta cdpos
+        lda fname               ; / at the start: from the root
+        cmp #'/'
+        bne cd_part
+        lda #'/'
+        sta cbuf
+        lda #1
+        sta cblen
+        jsr cd_cmd
+        bcs cd_err
+        inc cdpos
+cd_part lda cdpos               ; next part up to / or the end
+        cmp cdlen
+        bcs cd_done
+        ldx cdpos
+        ldy #0
+-       cpx cdlen
+        beq +
+        lda fname,x
+        cmp #'/'
+        beq +
+        sta cbuf,y
+        iny
+        inx
+        bne -
++       sty cblen
+        inx                     ; skip /
+        stx cdpos
+        lda cblen
+        beq cd_part             ; empty part (e.g. //)
+        cmp #2                  ; change to ".." directly
+        bne cd_find
+        lda cbuf
+        cmp #'.'
+        bne cd_find
+        lda cbuf+1
+        cmp #'.'
+        beq cd_go
+cd_find jsr cd_look             ; find the real spelling
+cd_go   jsr cd_cmd
+        bcs cd_err
+        jmp cd_part
+cd_done lda #0                  ; done: clear the name
+        sta flen
+        clc
+        rts
+cd_err  jsr ushow
+        sec
+        rts
+
+; CHANGE_DIR with the name in cbuf (length cblen)
+; Carry set: error (message in USTAT)
+cd_cmd  lda #$11
+        jsr ucmd
+        ldx #0
+-       cpx cblen
+        beq +
+        lda cbuf,x
+        jsr uaddb
+        inx
+        bne -
++       jsr ucirun
+        bcs +
+        jsr uciok
++       rts
+
+; Find folder cbuf in the current directory (case does not matter).
+; Found: cbuf/cblen hold the real spelling afterwards.
+cd_look lda #0
+        sta cdfnd
+        lda #$13                ; OPEN_DIR
+        jsr ucmd
+        jsr ucirun
+        bcs cl_rt
+        jsr uciok
+        bcs cl_rt
+        lda #$14                ; READ_DIR, compare every entry
+        jsr ucmd
+        ldx #<cb_find
+        ldy #>cb_find
+        jsr runcb
+        lda cdfnd
+        beq cl_rt
+        ldx #0                  ; take over the spelling found
+-       lda rbuf,x
+        sta cbuf,x
+        inx
+        cpx cdfnd
+        bne -
+        stx cblen
+cl_rt   rts
+
+; One directory entry: folder with the same name (case does not matter)?
+cb_find lda cdfnd               ; already found: skip the rest
+        bne cf_ok
+        lda URBUF               ; folders only
+        and #$10
+        beq cf_ok
+        lda url+1               ; very long entry: not a folder name
+        bne cf_ok
+        ldx #0
+-       cpx cblen
+        beq cf_end
+        txa                     ; the name starts at URBUF+1
+        clc
+        adc #1
+        cmp url
+        bcs cf_ok               ; entry shorter
+        lda URBUF+1,x
+        jsr upcase
+        sta ubt
+        lda cbuf,x
+        jsr upcase
+        cmp ubt
+        bne cf_ok
+        inx
+        bne -
+cf_end  inx                     ; the entry must end here
+        cpx url
+        bcs +
+        lda URBUF,x
+        bne cf_ok
++       ldx #0                  ; remember the real spelling
+-       lda URBUF+1,x
+        sta rbuf,x
+        inx
+        cpx cblen
+        bne -
+        stx cdfnd
+cf_ok   clc
+        rts
+
+; Path from the response into lbuf/llen (at most 40 characters)
+cb_path ldx #0
+-       cpx url
+        beq +
+        cpx #40
+        bcs +
+        lda URBUF,x
+        beq +
+        sta lbuf,x
+        inx
+        bne -
++       stx llen
+        clc
+        rts
+
+; ---------------------------------------------------------------------
+;  UCI: loading
+; ---------------------------------------------------------------------
+uload   lda sact                ; new load: begin with part 1
+        bne +
+        lda #1
+        sta ukk
+        lda #0
+        sta ukk+1
++       jsr haswild             ; wildcards: find a matching file
+        bcc ul_open
+        jsr uglob
+        bcc ul_open             ; found: fname holds the real name
+        jmp ushow_nf
+ul_open jsr extchk              ; blocked file extension?
+        bcc +
+        jmp ushow_ft
++       lda #$02                ; OPEN_FILE for reading
+        jsr ucmd
+        lda #$01
+        jsr uaddb
+        jsr uaddname
+        jsr ucirun
+        bcc +
+        jmp ul_err
++
+        jsr uciok
+        bcc +
+        jmp ul_err
++
+        lda #$07                ; FILE_INFO: file size
+        jsr ucmd
+        ldx #<cb_info
+        ldy #>cb_info
+        jsr runcb
+        bcc +
+        jmp ul_cerr
++
+        jsr uciok
+        bcc +
+        jmp ul_cerr
++       jsr upick               ; too big: choose a part
+        bcc ul_go
+        cmp #0
+        bne +
+        jmp ul_cerr             ; error while seeking
++       sec                     ; cancelled (file is closed)
+        rts
+ul_go   jsr ldnew
+        sta wfst
+        sta tfound
+        sta tsrch
+        ldx #3                  ; window position in the file
+-       lda upos,x
+        sta wpos,x
+        dex
+        bpl -
+        lda sact                ; streaming: search the old place
+        beq ul_lp
+        lda smode
+        cmp #1
+        beq +
+        cmp #2
+        bne ul_lp
++       sec                     ; ttgt = stgt - upos (only if < 64 KByte)
+        lda stgt
+        sbc upos
+        sta ttgt
+        lda stgt+1
+        sbc upos+1
+        sta ttgt+1
+        lda stgt+2
+        sbc upos+2
+        tax
+        lda stgt+3
+        sbc upos+3
+        bcc ul_lp
+        bne ul_lp
+        txa
+        bne ul_lp
+        inc tsrch
+ul_lp   lda lstop               ; end of the part reached?
+        beq +
+        jmp ul_done
++
+        lda usize               ; anything left to read?
+        ora usize+1
+        ora usize+2
+        ora usize+3
+        beq ul_done
+        ldx #0                  ; chunk from usize
+        jsr mkchunk
+        lda #$04                ; READ_DATA
+        jsr ucmd
+        lda uchk
+        jsr uaddb
+        lda uchk+1
+        jsr uaddb
+        ldx #<cb_load
+        ldy #>cb_load
+        jsr runcb
+        bcs ul_cerr
+        lda toobig
+        bne ul_done             ; memory full
+        jsr uciok
+        bcs ul_cerr
+        ldx #0                  ; rest = rest - chunk
+        jsr subchunk
+        jmp ul_lp
+ul_done jsr ucclose                ; CLOSE_FILE
+        jmp ld_tail
+ul_cerr jsr ushow               ; show the error, close the file
+        jsr ucclose
+        jmp sterr
+ul_err  jsr ushow
+        sec
+        rts
+
+; ---------------------------------------------------------------------
+;  Drive U: streaming.  A file that is too big is loaded in parts
+;  (see upick).  At the end or start of a part the next or previous
+;  part is loaded on its own, the cursor stays at the same place.
+; ---------------------------------------------------------------------
+; Load part snew.  smode: 0 = start, 1 = forward, 2 = back, 3 = end
+; Carry set: not loaded (STOP at the question or error)
+sswitch lda dirty               ; changes in this part?
+        beq +
+        jsr stclear
+        #msg m_lost
+        jsr confirm
+        bcs +
+        jsr stclear
+        sec
+        rts
++       ldy #0                  ; target in the file: forward = behind
+        lda smode               ; the window, back = its start
+        cmp #1
+        bne +
+        ldy #wendr-wbegr
++       lda wbegr,y
+        ldx wbegr+1,y
+        clc
+        adc wpos
+        sta stgt
+        txa
+        adc wpos+1
+        sta stgt+1
+        lda wpos+2
+        adc #0
+        sta stgt+2
+        lda wpos+3
+        adc #0
+        sta stgt+3
+        jsr curp                 ; colb = bytes from the start of the line
+        jsr linestart
+        lda #0
+        sta colb
+        lda p
+        cmp cur
+        bne +
+        lda p+1
+        cmp cur+1
+        beq sw_cb
++       sec
+        lda gs
+        sbc p
+        tax
+        lda gs+1
+        sbc p+1
+        beq +
+        ldx #255
++       stx colb
+sw_cb   lda crow
+        sta crow0
+        lda snew
+        sta ukk
+        lda snew+1
+        sta ukk+1
+        lda #1
+        sta sact
+        lda #0
+        sta upart
+        lda device              ; the file is on drive U
+        sta sdev                ; (the browser may be on another drive)
+        lda #0
+        sta device
+        jsr spgo                ; folder of the file
+        bcs sw_err
+        ldx #0                  ; name of the file
+-       lda tname,x
+        sta fname,x
+        inx
+        cpx tlen
+        bne -
+        stx flen
+        jsr uload
+        bcs sw_err
+        jsr sw_dev
+        clc
+        rts
+sw_dev  lda sdev                ; drive of the browser back
+        sta device
+        bne +                   ; browser on drive U: its list is old
+        lda #0
+        sta bvalid
++       rts
+sw_err  jsr sw_dev
+        lda #0
+        sta sact
+        sta stream              ; no more streaming
+        jmp sterr
+
+; End of loading a part while streaming
+sw_tail jsr setgap              ; cursor at the end, all text before it
+        lda #0
+        sta sact
+        sta dirty
+        lda #1
+        sta stream
+        lda smode
+        cmp #3
+        beq sw_end
+        lda tfound
+        beq sw_nf
+        clc                     ; p = place found + column
+        lda tidx
+        adc #<BUF
+        sta p
+        lda tidx+1
+        adc #>BUF
+        sta p+1
+        ldx colb
+-       beq +
+        ldy #0
+        lda (p),y
+        beq +
+        cmp #LF
+        beq +
+        #inc16 p
+        dex
+        jmp -
++       jsr moveto
+        jsr rowstart            ; same screen line as before
+        lda crow0
+        sta tmp2
+-       lda tmp2
+        beq +
+        jsr isbeg
+        beq +
+        jsr prevrow
+        dec tmp2
+        jmp -
++       lda p
+        sta top
+        lda p+1
+        sta top+1
+        jmp sw_msg
+sw_nf   lda smode               ; not found: back = end, otherwise start
+        cmp #2
+        beq sw_end
+        jsr totop
+        jmp sw_msg
+sw_end  lda #<BUF               ; cursor stays at the end
+        sta top
+        lda #>BUF
+        sta top+1
+sw_msg  jsr stclear
+        jsr ld_pmsg
+        clc
+        rts
+
+; Remember the folder of the file (GET_PATH) for streaming
+spsave  lda #0
+        sta stream
+        lda #$12                ; GET_PATH
+        jsr ucmd
+        ldx #<cb_path
+        ldy #>cb_path
+        jsr runcb
+        bcs +
+        ldx llen
+        cpx #40                 ; too long: no streaming
+        bcs +
+        stx splen
+-       lda lbuf,x
+        sta spath,x
+        dex
+        bpl -
+        lda #1
+        sta stream
++       rts
+
+; Change to the remembered folder: "/" and then part by part
+; Carry set: error (the message is shown)
+spgo    lda #'/'
+        sta cbuf
+        lda #1
+        sta cblen
+        jsr cd_cmd
+        bcs sp_err
+        ldx #1
+sp_lp   cpx splen
+        bcs sp_ok
+        ldy #0
+-       cpx splen
+        beq +
+        lda spath,x
+        cmp #'/'
+        beq +
+        sta cbuf,y
+        inx
+        iny
+        cpy #25
+        bcc -
+        bcs sp_err              ; part too long
++       inx                     ; skip /
+        sty cblen
+        tya
+        beq sp_lp
+        txa
+        pha
+        jsr cd_cmd
+        pla
+        tax
+        bcc sp_lp
+sp_err  jsr ushow
+        sec
+        rts
+sp_ok   clc
+        rts
+
+; ---------------------------------------------------------------------
 ;  UCI: saving (safely via TE64.TMP)
 ;  Create and write TE64.TMP, close it, then delete the old
 ;  file and rename TE64.TMP.  An error while writing
@@ -6062,9 +6086,7 @@ usave   lda #$02                ; does the file exist already?  Open it
         jsr uciok
         bcs us_new              ; not there: new file
         inc uexist
-        lda #$03                ; close it again at once
-        jsr ucmd
-        jsr ucirun
+        jsr ucclose                ; close it again at once
         bcc +
         jmp us_err
 +       jsr askrepl             ; file exists: replace?
@@ -6145,9 +6167,7 @@ uw_end  lda ucl+1               ; send the rest
         bcc uw_cls
 +       jsr uwsend
         bcs uw_err
-uw_cls  lda #$03                ; CLOSE_FILE
-        jsr ucmd
-        jsr ucirun
+uw_cls  jsr ucclose                ; CLOSE_FILE
         bcs us_err
         jsr uciok
         bcs uw_derr
@@ -6179,9 +6199,7 @@ us_err  jsr ushow
         sec
         rts
 uw_err  jsr ushow               ; show the write error,
-        lda #$03                ; close the file,
-        jsr ucmd
-        jsr ucirun
+        jsr ucclose                ; close the file,
         jmp uw_del
 uw_derr jsr ushow
 uw_del  lda #$09                ; delete TE64.TMP
@@ -6197,77 +6215,92 @@ uwsend  jsr ucirun
         jmp uciok
 +       rts
 
-; ---------------------------------------------------------------------
-;  Texts (ASCII, ending with 0) and variables
-; ---------------------------------------------------------------------
-m_help  .null "F1 Save  F3 Load  F5 New  F8 ASCII Code"
-m_pg    .null "F4 PgUp  F6 PgDn  F7 Exit  "
-m_pgb   .null "F4 PgUp  F6 PgDn  F7 Help  "
-m_hlpt  .null "HELP:"
-HC      = 16                    ; help: column of the explanations
-m_hlp   .byte 0
-        .null "CRSR UP/DOWN", HC, "select"
-        .null "F4 / F6", HC, "page up / down"
-        .null "HOME", HC, "first entry"
-        .null "RETURN", HC, "open folder / drive,"
-        .null HC, "LOAD: load file"
-        .null HC, "SAVE: take name,"
-        .null HC, "RETURN again saves"
-        .null "..", HC, "one level up"
-        .null "Type a name", HC, "then RETURN uses it"
-        .null "* ?", HC, "wildcards (LOAD)"
-        .null "STOP", HC, "cancel"
-        .byte 0
-        .null "Any key: back to the list"
-        .byte $ff
-m_free  .null "Free:"
-m_sname .null " SAVE: "
-m_lname .null " LOAD: "
-m_new   .null " Clear text? (Y/N)"
-m_quit  .null " Exit editor? (Y/N)"
-m_code  .null " Text code (e.g. 33-126): "
-m_full  .null " Memory full!"
-m_loaded .null " READY."
-m_big   .null " File too big - truncated!"
-m_lost  .null " Changes will be lost! Continue? (Y/N)"
-m_pask  .null " File too big! Part (1-"
-m_pask2 .null "): "
-m_part  .null " Part "
-m_pof   .null " of "
-m_pld   .null " loaded."
-m_trunc .null " Text truncated - use a new name!"
-m_dev   .null " Drive not ready!"
-m_dfull .null " Disk full! Nothing saved."
-m_drv   .null "Drive "
-m_drvs  .null "DRIVES:"
-m_bfree .null " BLKS FREE"
-m_dollar .null "$"
-m_tmp   .null "TE64.TMP"
-m_uci   .null "U"
-m_uhome .null "/"                  ; start folder for UCI
-m_uto   .null "UCI: no response"
-m_unact .null "UCI inactive (please check $DF00-$DFFF)"
-m_repl  .null " File exists. Replace? (Y/N)"
-m_nofile .null "FILE NOT FOUND"
-m_ftype .null "UCI, FILE TYPE MISMATCH"
-m_ftyp8 .null "FILE TYPE NOT ALLOWED"
-xblock  #BLOCKED                ; blocked extensions (option above)
-        .byte 0
-m_lding .null " LOADING..."
-m_sving .null " SAVING..."
-m_uok   .null "00,OK"
 
-progend
-        .cerror (BUFEND & $ff) != 0, "BUFEND must be at a page start"
-        .cerror wendr != wbegr+2, "wendr must follow wbegr"
-        .cerror (SCREEN>>14) != (CHARRAM>>14), "screen and character set not in one VIC bank"
-        .cerror CHARRAM & $7ff, "character set not on a 2 KB boundary"
-        .cerror BLIST+BMAX*BRECL > SCREEN, "file list overlaps the screen"
-        .cerror BUF-VARA > $200, "variables A too large to clear"
+; UCI: read the folder
+bl_uci  lda #$12                ; GET_PATH = title
+        jsr ucmd
+        lda #0
+        sta llen
+        ldx #<cb_path
+        ldy #>cb_path
+        jsr runcb
+        bcs bu_err
+        ldx #0
+        stx broot
+-       cpx llen
+        beq +
+        lda lbuf,x
+        sta btit,x
+        inx
+        bne -
++       stx btlen
+        cpx #1                  ; path "/" = root
+        bne +
+        lda lbuf
+        cmp #'/'
+        bne +
+        inc broot
++       jsr bl_init
+        lda #$13                ; OPEN_DIR
+        jsr ucmd
+        jsr ucirun
+        bcs bu_err
+        lda USTAT               ; "01,DIRECTORY EMPTY": nothing to read
+        cmp #'0'
+        bne bu_err
+        lda USTAT+1
+        cmp #'1'
+        beq bu_ok
+        jsr uciok
+        bcs bu_err
+        lda #$14                ; READ_DIR
+        jsr ucmd
+        ldx #<cb_bent
+        ldy #>cb_bent
+        jsr runcb
+        bcs bu_err
+bu_ok   clc
+        rts
+bu_err  jsr ushow
+        sec
+        rts
+
+; Take the bytes read into the text (skip NUL and CR)
+; Carry set: memory full
+cb_load lda #<URBUF
+        sta ur
+        lda #>URBUF
+        sta ur+1
+        lda url
+        sta ucnt2
+        lda url+1
+        sta ucnt2+1
+cl_lp   lda ucnt2
+        ora ucnt2+1
+        bne +
+        clc                     ; block done
+        rts
++       ldy #0
+        lda (ur),y
+        jsr pbyte
+        bcc +
+        rts                     ; memory full
++       inc ur
+        bne +
+        inc ur+1
++       lda ucnt2
+        bne +
+        dec ucnt2+1
++       dec ucnt2
+        jmp cl_lp
+
+m_uhome .null "/"                  ; start folder for UCI
+        .here
+uimgend
 
 ; The variables are not part of the program but lie in free RAM
-; (behind the UCI buffers and behind the text memory).  Both areas
-; are cleared at the start.
+; (behind the program, on the file copy of the UCI part, and behind
+; the text memory).  Both areas are cleared at the start.
         .virtual VARA
 device  .byte 0
 statshow .byte 0
